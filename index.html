@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CORPORATIVO IYOL - Cámara</title>
+    <style>
+        /* ESTILOS IYOL */
+        body {
+            font-family: Arial, sans-serif;
+            margin: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background-color: #e3e3f4;
+            transition: background-color 0.3s;
+        }
+
+        #view-menu { width: 100%; text-align: center; }
+        
+        .tab {
+            background-color: #283593;
+            color: white;
+            padding: 30px 20px;
+            border-radius: 15px;
+            display: inline-block;
+            box-shadow: 0 10px 20px rgba(0,0,0,0.2);
+            width: 90%;
+            max-width: 400px;
+        }
+
+        .btn-new {
+            background-color: #ff7043;
+            color: white;
+            border: none;
+            padding: 15px 30px;
+            font-size: 18px;
+            border-radius: 8px;
+            cursor: pointer;
+            width: 100%;
+            margin-top: 20px;
+            font-weight: bold;
+        }
+        .btn-new:hover { background-color: #d84315; }
+
+        /* VISTA CÁMARA */
+        #view-camera {
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            width: 100%;
+            max-width: 800px;
+            padding: 10px;
+        }
+
+        .info-bar {
+            background: white;
+            padding: 10px;
+            border-radius: 8px;
+            width: 100%;
+            margin-bottom: 10px;
+            text-align: center;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+        }
+        .info-bar h3 { margin: 5px 0; color: #283593; font-size: 1.1em; }
+        .info-bar p { margin: 0; color: #666; font-size: 0.9em; }
+
+        video {
+            width: 100%;
+            border-radius: 10px;
+            background: #000;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.2);
+        }
+
+        .controls {
+            display: flex;
+            justify-content: center;
+            gap: 15px;
+            margin-top: 15px;
+            width: 100%;
+        }
+
+        .btn-action {
+            border: none;
+            padding: 15px 20px;
+            border-radius: 8px;
+            font-size: 16px;
+            color: white;
+            font-weight: bold;
+            cursor: pointer;
+            flex: 1;
+        }
+        
+        .btn-shot { background-color: #2196f3; }
+        .btn-save { background-color: #4caf50; }
+        
+        #status { margin-top: 20px; font-weight: bold; color: #333; text-align: center;}
+
+        /* ESTILO PARA EL CONTADOR DE PENDIENTES */
+        #sync-count {
+            display: none;
+            background: #ff9800;
+            color: white;
+            padding: 5px 10px;
+            border-radius: 20px;
+            font-size: 12px;
+            margin-top: 10px;
+        }
+
+    </style>
+</head>
+<body>
+
+    <div id="view-menu">
+        <div class="tab">
+            <h1>CORPORATIVO IYOL</h1>
+            <p>📸 Sistema de Evidencia</p>
+            <div id="sync-count">Cargando pendientes...</div>
+            <button class="btn-new" onclick="startSession()">📂 Iniciar Nueva Carpeta</button>
+        </div>
+    </div>
+
+    <div id="view-camera">
+        <div class="info-bar">
+            <h3>👤 <span id="lbl-user">---</span></h3>
+            <p>📂 <span id="lbl-job">---</span></p>
+            <p>Fotos: <span id="count" style="color:#e65100; font-weight:bold;">0</span></p>
+        </div>
+
+        <video id="video" autoplay playsinline></video>
+        <canvas id="canvas" style="display:none;"></canvas>
+
+        <div class="controls" id="controls-area">
+            <button class="btn-action btn-shot" onclick="takePhoto()">📷 FOTO</button>
+            <button class="btn-action btn-save" onclick="finishSession()">💾 FINALIZAR</button>
+        </div>
+        
+        <div id="status"></div>
+    </div>
+    
+    <audio id="shutterSound" src="https://www.soundjay.com/mechanical/sounds/camera-shutter-click-08.mp3"></audio>
+
+    <script>
+        const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbylKfa7j3CCVd3b_JUzhwHfFMuyszIyO-MBdcQIiO-tCqACGfIL-d6gOkOISJOEBNedIQ/exec";
+
+        let userFolder = "";
+        let jobFolder = "";
+        let photoQueue = [];
+        let stream = null;
+        let db;
+
+        // --- LÓGICA OFFLINE INICIAL ---
+        const dbReq = indexedDB.open("IyolOfflineDB", 1);
+        dbReq.onupgradeneeded = e => e.target.result.createObjectStore("cola", { autoIncrement: true });
+        dbReq.onsuccess = e => { db = e.target.result; revisarPendientes(); };
+
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('./sw.js').catch(e => console.log(e));
+        }
+
+        const viewMenu = document.getElementById('view-menu');
+        const viewCamera = document.getElementById('view-camera');
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const lblUser = document.getElementById('lbl-user');
+        const lblJob = document.getElementById('lbl-job');
+        const countSpan = document.getElementById('count');
+        const statusDiv = document.getElementById('status');
+        const controls = document.getElementById('controls-area');
+        const shutterSound = document.getElementById('shutterSound');
+
+        function startSession() {
+            let u = prompt("PASO 1: Ingresa TU NOMBRE (o Área):");
+            if (!u) return;
+
+            let j = prompt("PASO 2: Ingresa nombre de la EVIDENCIA (Ticket, Sitio, etc):");
+            if (!j) return;
+
+            userFolder = u;
+            jobFolder = j;
+            
+            lblUser.innerText = userFolder;
+            lblJob.innerText = jobFolder;
+            photoQueue = [];
+            countSpan.innerText = "0";
+            statusDiv.innerText = "";
+            controls.style.display = 'flex';
+
+            viewMenu.style.display = 'none';
+            viewCamera.style.display = 'flex';
+            document.body.style.backgroundColor = "#e8eaf6";
+
+            initCamera();
+        }
+
+        function initCamera() {
+            const constraints = {
+                video: {
+                    facingMode: { ideal: "environment" },
+                    width: { ideal: 1280 },
+                    height: { ideal: 720 }
+                }
+            };
+            
+            if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+                navigator.mediaDevices.getUserMedia(constraints)
+                .then(s => {
+                    stream = s;
+                    video.srcObject = stream;
+                })
+                .catch(e => {
+                    alert("Error al abrir cámara: " + e.message + "\nRevisa que estés en HTTPS.");
+                    location.reload();
+                });
+            } else {
+                alert("Navegador no soporta cámara.");
+            }
+        }
+
+        function takePhoto() {
+            if (!stream) return;
+            const ctx = canvas.getContext('2d');
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            ctx.drawImage(video, 0, 0);
+
+            if(shutterSound) shutterSound.play().catch(e => console.log(e));
+
+            const data = canvas.toDataURL('image/jpeg', 0.7);
+            
+            // Nombre archivo solicitado: CarpetaHija_Numero
+            const name = `${jobFolder}_${photoQueue.length + 1}.jpg`;
+
+            photoQueue.push({ name: name, data: data });
+            countSpan.innerText = photoQueue.length;
+            
+            statusDiv.innerText = `✅ Foto #${photoQueue.length} lista.`;
+            statusDiv.style.color = "#283593";
+        }
+
+        function finishSession() {
+            if (photoQueue.length === 0) {
+                alert("Toma al menos una foto.");
+                return;
+            }
+
+            if(!confirm(`¿Subir ${photoQueue.length} fotos a:\n📂 ${userFolder} \n ↳ 📁 ${jobFolder}?`)) return;
+
+            const payload = {
+                mainFolder: userFolder,
+                subFolder: jobFolder,
+                images: photoQueue
+            };
+
+            // VERIFICAR INTERNET
+            if (navigator.onLine) {
+                controls.style.display = 'none';
+                statusDiv.innerText = "⏳ Subiendo a Drive... Por favor espera.";
+                statusDiv.style.color = "#d84315";
+                
+                fetch(SCRIPT_URL, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    body: JSON.stringify(payload)
+                })
+                .then(() => {
+                    alert("✅ ¡Éxito! Las fotos se están guardando en la carpeta: " + userFolder);
+                    location.reload();
+                })
+                .catch(e => {
+                    guardarLocal(payload);
+                });
+            } else {
+                guardarLocal(payload);
+            }
+        }
+
+        // --- FUNCIONES EXTRA SIN INTERNET ---
+        function guardarLocal(payload) {
+            const trans = db.transaction("cola", "readwrite");
+            trans.objectStore("cola").add(payload);
+            alert("📡 Sin internet: Se guardó en el celular y se subirá solo al recuperar señal.");
+            location.reload();
+        }
+
+        function revisarPendientes() {
+            const store = db.transaction("cola").objectStore("cola");
+            const countReq = store.count();
+            countReq.onsuccess = () => {
+                const num = countReq.result;
+                const div = document.getElementById("sync-count");
+                if(num > 0) {
+                    div.style.display = "inline-block";
+                    div.innerText = `⚠️ ${num} sesiones pendientes por subir`;
+                    if(navigator.onLine) sincronizar();
+                } else {
+                    div.style.display = "none";
+                }
+            };
+        }
+
+        function sincronizar() {
+            const store = db.transaction("cola", "readwrite").objectStore("cola");
+            store.openCursor().onsuccess = e => {
+                const cursor = e.target.result;
+                if(cursor) {
+                    const data = cursor.value;
+                    const id = cursor.key;
+                    fetch(SCRIPT_URL, { method: 'POST', mode: 'no-cors', body: JSON.stringify(data) })
+                    .then(() => {
+                        const delTrans = db.transaction("cola", "readwrite");
+                        delTrans.objectStore("cola").delete(id);
+                        revisarPendientes();
+                    });
+                    cursor.continue();
+                }
+            };
+        }
+
+        window.addEventListener('online', revisarPendientes);
+
+    </script>
+</body>
+</html>
